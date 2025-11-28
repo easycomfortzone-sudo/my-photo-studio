@@ -1,0 +1,179 @@
+<!-- save as index.html and open in your browser (Chrome / Edge recommended) -->
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Studio Mockup Demo</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body { font-family: Arial; padding: 16px; background:#f6f7fb; }
+    #controls { margin-bottom:12px; }
+    canvas { border:1px solid #ccc; background:#fff; }
+    .btn { padding:8px 12px; margin-right:8px; cursor:pointer; }
+  </style>
+</head>
+<body>
+  <h2>Studio mockup demo — upload product / cloth</h2>
+
+  <div id="controls">
+    <input id="fileInput" type="file" accept="image/*" />
+    <button id="removeBgBtn" class="btn">Remove Background</button>
+    <button id="placeOnModelBtn" class="btn">Place on Model Template</button>
+    <button id="exportBtn" class="btn">Export PNG</button>
+  </div>
+
+  <div>
+    <!-- Fabric canvas -->
+    <canvas id="c" width="900" height="1200"></canvas>
+  </div>
+
+  <p>Notes: upload a photo (product/clothing). Then click Remove Background. Then Place on Model Template to add a model image (editable). You can drag/scale/rotate the uploaded image on canvas.</p>
+
+  <!-- Libraries from CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.9.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/body-pix@2.0.5/dist/body-pix.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/fabric@6.9.0/dist/fabric.min.js"></script>
+
+  <script>
+  (async function(){
+    // references
+    const fileInput = document.getElementById('fileInput');
+    const removeBgBtn = document.getElementById('removeBgBtn');
+    const placeOnModelBtn = document.getElementById('placeOnModelBtn');
+    const exportBtn = document.getElementById('exportBtn');
+    const canvasEl = document.getElementById('c');
+
+    // init Fabric canvas
+    const fabricCanvas = new fabric.Canvas('c', { preserveObjectStacking: true });
+    fabricCanvas.setBackgroundColor('#ffffff', fabricCanvas.renderAll.bind(fabricCanvas));
+
+    // load BodyPix model (runs client-side)
+    let net = null;
+    try {
+      net = await bodyPix.load({ architecture: 'MobileNetV1', outputStride: 16, multiplier: 0.75 });
+      console.log('BodyPix loaded');
+    } catch(e){
+      console.error('Failed to load BodyPix', e);
+      alert('Could not load BodyPix — check internet connection.');
+    }
+
+    // store original uploaded image element
+    let uploadedImage = null;
+    let processedDataURL = null;
+
+    fileInput.addEventListener('change', async (ev) => {
+      const f = ev.target.files && ev.target.files[0];
+      if(!f) return;
+      const url = URL.createObjectURL(f);
+      const img = new Image();
+      img.onload = () => {
+        uploadedImage = img;
+        // show image on canvas as a non-processed preview
+        fabricImageFromElement(img, { left: 50, top: 50, selectable:true, scaleX: 0.6, scaleY: 0.6 });
+        URL.revokeObjectURL(url);
+      };
+      img.src = url;
+    });
+
+    // helper to add fabric image
+    function fabricImageFromElement(imgEl, opts){
+      const obj = new fabric.Image(imgEl, opts || {});
+      fabricCanvas.add(obj);
+      fabricCanvas.setActiveObject(obj);
+      return obj;
+    }
+
+    // remove bg button: use BodyPix to segment and produce a transparent PNG
+    removeBgBtn.addEventListener('click', async () => {
+      if(!uploadedImage || !net){
+        alert('Upload an image first and ensure model loaded.');
+        return;
+      }
+
+      // draw to temp canvas to run segmentation
+      const tmp = document.createElement('canvas');
+      tmp.width = uploadedImage.width;
+      tmp.height = uploadedImage.height;
+      const ctx = tmp.getContext('2d');
+      ctx.drawImage(uploadedImage, 0, 0);
+
+      // run person / object segmentation (fast settings)
+      // we use person segmentation mask; tune parameters for your images
+      const segmentation = await net.segmentPerson(tmp, {
+        flipHorizontal: false,
+        internalResolution: 'medium',
+        segmentationThreshold: 0.7
+      });
+
+      // create image data with transparency where background
+      const imgData = ctx.getImageData(0,0,tmp.width,tmp.height);
+      for (let i=0;i<imgData.data.length;i+=4){
+        const pxIndex = i/4;
+        const mask = segmentation.data[pxIndex]; // 1 = person, 0 = background
+        if(mask === 0){
+          // make transparent
+          imgData.data[i+3] = 0;
+        }
+      }
+      // put back and convert to dataURL
+      const out = document.createElement('canvas');
+      out.width = tmp.width;
+      out.height = tmp.height;
+      out.getContext('2d').putImageData(imgData, 0, 0);
+      processedDataURL = out.toDataURL('image/png');
+
+      // remove previous uploaded objects and add processed image
+      // (clear canvas or remove selected objects as you wish)
+      // here we just add the processed image for editing
+      const img2 = new Image();
+      img2.onload = () => {
+        fabricImageFromElement(img2, { left: 120, top: 120, selectable:true, scaleX: 0.6, scaleY: 0.6 });
+        alert('Background removed — you can now place and edit the image on the canvas.');
+      };
+      img2.src = processedDataURL;
+    });
+
+    // place model template button
+    placeOnModelBtn.addEventListener('click', async () => {
+      // For best results you should prepare a model PNG with transparent clothing area
+      // or a model photo and an alpha mask. For demo, we'll load a sample placeholder model.
+      const modelUrl = 'https://i.imgur.com/3G3aKZf.png'; // replace with your model PNG (transparent where cloth sits)
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        // scale model to canvas width
+        const scale = Math.min(fabricCanvas.width / img.width, fabricCanvas.height / img.height);
+        const f = new fabric.Image(img, { left: 0, top: 0, selectable:false, evented:false });
+        f.scale(scale);
+        // add as background layer
+        fabricCanvas.add(f);
+        f.sendToBack();
+        fabricCanvas.renderAll();
+        alert('Model template added. Now move/scale your uploaded item to fit.');
+      };
+      img.onerror = () => alert('Could not load model template; replace with your own image URL.');
+      img.src = modelUrl;
+    });
+
+    // export canvas
+    exportBtn.addEventListener('click', () => {
+      // flatten and get PNG
+      const data = fabricCanvas.toDataURL({ format: 'png', multiplier: 1 });
+      // open in new tab
+      const w = window.open('');
+      if(!w) { alert('Popup blocked — allow popups to view exported image.'); return; }
+      w.document.write(`<img src="${data}" alt="export" style="max-width:100%"/>`);
+    });
+
+    // helpful: allow delete key to remove selected
+    window.addEventListener('keydown', (e) => {
+      if(e.key === 'Delete' || e.key === 'Backspace'){
+        const obj = fabricCanvas.getActiveObject();
+        if(obj) fabricCanvas.remove(obj);
+      }
+    });
+
+  })();
+  </script>
+</body>
+</html>
